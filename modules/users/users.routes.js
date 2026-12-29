@@ -12,6 +12,7 @@ router.get("/me", requireAuth, usersController.getMe);
 router.patch("/me", requireAuth, uploadImage.single("avatar"), validate(updateMeSchema), usersController.updateMe);
 router.get("/", requireAuth, requireRole("admin", "super_admin"), usersController.listUsers);
 router.patch("/:id/role", requireAuth, requireRole("super_admin"), usersController.changeRole);
+router.patch("/:id/verify-email", requireAuth, requireRole("admin", "super_admin"), usersController.verifyEmail);
 router.delete("/:id", requireAuth, requireRole("super_admin"), usersController.deleteUser);
 
 export default router;

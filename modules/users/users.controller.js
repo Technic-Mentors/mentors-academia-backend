@@ -35,6 +35,24 @@ export const listUsers = asyncHandler(async (req, res) => {
     res.json(paginatedResponse(rows, total, page, limit));
 });
 
+/**
+ * Admin-only - manually marks a user's email as verified, for accounts that
+ * can't click a real verification link (e.g. a demo account, or a real user
+ * whose email provider is blocking/delaying our verification email). Does
+ * nothing destructive - only sets the timestamp if it isn't set already.
+ */
+export const verifyEmail = asyncHandler(async (req, res) => {
+    const target = await usersQueries.findSafeUserById(req.params.id);
+    if (!target) {
+        throw new AppError(404, "User not found");
+    }
+    if (target.emailVerified) {
+        return res.json({ success: true, data: { user: target } });
+    }
+    const updated = await usersQueries.updateUser(req.params.id, { email_verified_at: new Date() });
+    res.json({ success: true, data: { user: updated } });
+});
+
 const ROLES = ["student", "instructor", "admin", "super_admin"];
 
 /**
