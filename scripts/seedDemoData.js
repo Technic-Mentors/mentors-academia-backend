@@ -34,15 +34,54 @@ dotenv.config();
  * that already exist rather than duplicating them.
  */
 
-const STUDENT_ID = 28; // student@gmail.com
-const STUDENT2_ID = 25; // student@mentorsacademia.local - a second student, used for the waitlist demo
-const INSTRUCTOR_ID = 29; // instructor@gmail.com
-const ADMIN_ID = 27; // admin@mentorsacademia.local (reviewed_by needs a real admin id)
-
-const CATEGORY = { webDev: 1, dataScience: 2, design: 4, personalDev: 5, business: 12 };
+// Resolved at runtime (see resolveDemoIds) instead of hardcoded - these ids
+// change every time the database is reseeded from scratch, so hardcoding
+// them silently corrupts/crashes the seed the moment the DB is reset.
+let STUDENT_ID; // student@gmail.com
+let STUDENT2_ID; // student@mentorsacademia.local - a second student, used for the waitlist demo
+let INSTRUCTOR_ID; // instructor@gmail.com
+let ADMIN_ID; // admin@mentorsacademia.local (reviewed_by needs a real admin id)
+let CATEGORY = {};
 
 const THUMBNAIL = getDefaultCourseThumbnailUrl();
 const SAMPLE_IMAGE = "/sample-certificate.png"; // placeholder asset already referenced elsewhere in this project for demo file URLs
+
+/**
+ * Looks up the demo accounts/categories `npm run seed` creates, by email/name
+ * rather than assuming fixed ids - safe to run against a freshly reseeded,
+ * previously-wiped database.
+ */
+async function resolveDemoIds() {
+    const emails = {
+        STUDENT_ID: "student@gmail.com",
+        STUDENT2_ID: "student@mentorsacademia.local",
+        INSTRUCTOR_ID: "instructor@gmail.com",
+        ADMIN_ID: "admin@mentorsacademia.local"
+    };
+    const resolved = {};
+    for (const [key, email] of Object.entries(emails)) {
+        const [rows] = await pool.execute("SELECT id FROM users WHERE email = ? LIMIT 1", [email]);
+        if (!rows[0]) throw new Error(`Demo account "${email}" not found - run \`npm run seed\` first.`);
+        resolved[key] = rows[0].id;
+    }
+    STUDENT_ID = resolved.STUDENT_ID;
+    STUDENT2_ID = resolved.STUDENT2_ID;
+    INSTRUCTOR_ID = resolved.INSTRUCTOR_ID;
+    ADMIN_ID = resolved.ADMIN_ID;
+
+    const categoryNames = {
+        webDev: "Web Development",
+        dataScience: "Data Science",
+        design: "Design",
+        personalDev: "Personal Development",
+        business: "Business"
+    };
+    for (const [key, name] of Object.entries(categoryNames)) {
+        const [rows] = await pool.execute("SELECT id FROM categories WHERE name = ? LIMIT 1", [name]);
+        if (!rows[0]) throw new Error(`Category "${name}" not found - run \`npm run seed\` first.`);
+        CATEGORY[key] = rows[0].id;
+    }
+}
 
 function daysFromNow(days) {
     return new Date(Date.now() + days * 86400000);
@@ -256,8 +295,10 @@ async function seedJavaScriptBootcamp() {
     // Portfolio - share the graded to-do app submission publicly
     await portfolioQueries.create({ studentId: STUDENT_ID, submissionId: submission1.id, note: "My first vanilla-JS project - a to-do list app with localStorage.", isPublic: true });
 
-    // Review
-    await reviewsQueries.createReview({ courseId: course.id, studentId: STUDENT_ID, rating: 5, comment: "Great course, really clear explanations and the DOM module especially clicked for me." });
+    // Review - pre-approved so it shows on the public course page immediately,
+    // the way a real review looks once an admin has already moderated it.
+    const review = await reviewsQueries.createReview({ courseId: course.id, studentId: STUDENT_ID, rating: 5, comment: "Great course, really clear explanations and the DOM module especially clicked for me." });
+    await pool.execute("UPDATE reviews SET status = 'approved', reviewed_by = ?, reviewed_at = NOW() WHERE id = ?", [ADMIN_ID, review.id]);
 
     // Messaging
     const conversation = await messagingQueries.getOrCreateConversation({ instructorId: INSTRUCTOR_ID, studentId: STUDENT_ID, courseId: course.id });
@@ -680,7 +721,7 @@ async function enrollStudentInPath(studentId, path) {
     }
 }
 
-async function seedLearningPaths() {
+async function seedLearningPaths({ jsCourse, dataScienceCourse, htmlCssCourse, marketingCourse }) {
     const existing = await learningPathsQueries.findPathBySlug("web-development-specialization-demo");
     if (existing) {
         console.log("Learning paths already seeded, skipping.");
@@ -688,7 +729,7 @@ async function seedLearningPaths() {
     }
 
     // A small, free, single-lesson course built specifically to pair with the
-    // already-completed "HTML & CSS Crash Course" (id 52) - finishing its one
+    // already-completed "HTML & CSS Crash Course" - finishing its one
     // lesson is enough to complete the whole path for real, through the same
     // checkAndMaybeIssueCertificate -> checkAndMaybeIssueSpecializationCertificates
     // path a real student's last lesson completion goes through.
@@ -723,10 +764,11 @@ async function seedLearningPaths() {
     });
     await markLessonPublished(jsBasicsLesson.id);
 
-    // Path A - bundles the already-completed course 52 with the new one
-    // above, enrolls the demo student, and completes that one remaining
-    // lesson for real - this should auto-issue a real specialization
-    // certificate the same way a real student finishing a path does.
+    // Path A - bundles the already-completed HTML & CSS Crash Course with the
+    // new one above, enrolls the demo student, and completes that one
+    // remaining lesson for real - this should auto-issue a real
+    // specialization certificate the same way a real student finishing a
+    // path does.
     const pathA = await learningPathsQueries.createPath({
         title: "Web Development Specialization",
         slug: "web-development-specialization-demo",
@@ -734,53 +776,54 @@ async function seedLearningPaths() {
         thumbnailUrl: THUMBNAIL
     });
     await learningPathsQueries.updatePath(pathA.id, { status: "published" });
-    await learningPathsQueries.setPathCourses(pathA.id, [52, jsBasics.id]);
+    await learningPathsQueries.setPathCourses(pathA.id, [htmlCssCourse.id, jsBasics.id]);
     await enrollStudentInPath(STUDENT_ID, pathA);
 
     const jsBasicsEnrollment = await enrollmentsQueries.findEnrollment(STUDENT_ID, jsBasics.id);
     await enrollmentsQueries.upsertLessonProgress({ enrollmentId: jsBasicsEnrollment.id, lessonId: jsBasicsLesson.id, status: "completed" });
     await checkAndMaybeIssueCertificate({ enrollment: jsBasicsEnrollment, course: jsBasics, studentId: STUDENT_ID });
 
-    // Path B - three real, already-published courses bundled into a
-    // coherent track, left in-progress (enrolled, nothing completed) - the
-    // "still working on it" state.
+    // Path B - two already-published demo courses bundled into a track, left
+    // in-progress (enrolled, nothing extra completed) - the "still working
+    // on it" state. Enrolls both demo students.
     const pathB = await learningPathsQueries.createPath({
         title: "Frontend Engineering Track",
         slug: "frontend-engineering-track-demo",
-        description: "Go from JavaScript fundamentals to building real React interfaces with a strong UI/UX foundation.",
+        description: "Go from JavaScript fundamentals to building real UI with a strong marketing/communication foundation.",
         thumbnailUrl: THUMBNAIL
     });
     await learningPathsQueries.updatePath(pathB.id, { status: "published" });
-    await learningPathsQueries.setPathCourses(pathB.id, [10, 11, 12]);
+    await learningPathsQueries.setPathCourses(pathB.id, [jsCourse.id, marketingCourse.id]);
     await enrollStudentInPath(STUDENT_ID, pathB);
     await enrollStudentInPath(STUDENT2_ID, pathB);
 
-    // Path C - mixes two free courses with one already-paid, already-enrolled
-    // course (id 50) - demonstrates a path whose bundle includes a paid
-    // course the student separately paid for on its own.
+    // Path C - mixes one already-paid, already-enrolled course with a free
+    // one - demonstrates a path whose bundle includes a paid course the
+    // student separately paid for on its own.
     const pathC = await learningPathsQueries.createPath({
         title: "Data Science Specialization",
         slug: "data-science-specialization-demo",
-        description: "Python fundamentals, data analysis, and an introduction to machine learning.",
+        description: "Python fundamentals and data analysis, paired with a marketing elective.",
         thumbnailUrl: THUMBNAIL
     });
     await learningPathsQueries.updatePath(pathC.id, { status: "published" });
-    await learningPathsQueries.setPathCourses(pathC.id, [13, 14, 50]);
+    await learningPathsQueries.setPathCourses(pathC.id, [dataScienceCourse.id, marketingCourse.id]);
     await enrollStudentInPath(STUDENT_ID, pathC);
 
     console.log("Seeded 3 learning paths (1 completed with a real specialization certificate, 1 in-progress, 1 mixed free/paid).");
 }
 
 async function run() {
+    await resolveDemoIds();
     const jsCourse = await seedJavaScriptBootcamp();
-    await seedDataSciencePaidCourse();
+    const dataScienceCourse = await seedDataSciencePaidCourse();
     await seedWaitlistDemoCourse();
-    await seedCompletedCourseWithCertificate();
+    const htmlCssCourse = await seedCompletedCourseWithCertificate();
     const marketingCourse = await seedBrowsableCatalogueCourse();
     await seedPracticeQuizzes(jsCourse);
     await seedGamificationAndNotifications();
     await seedTestimonialAndWishlistAndContact(marketingCourse);
-    await seedLearningPaths();
+    await seedLearningPaths({ jsCourse, dataScienceCourse, htmlCssCourse, marketingCourse });
 
     console.log("\nDemo data seed complete.");
     console.log("Log in as student@gmail.com / instructor@gmail.com / admin@gmail.com (password: 12345678) to see it.");

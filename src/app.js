@@ -47,6 +47,14 @@ dotenv.config();
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
 
+// In production this sits behind exactly one reverse proxy hop (OpenLiteSpeed
+// -> 127.0.0.1:3013), which sets X-Forwarded-For. Without this, Express
+// ignores that header for req.ip, and express-rate-limit (which keys by IP)
+// throws ERR_ERL_UNEXPECTED_X_FORWARDED_FOR since it sees a forwarded header
+// it isn't configured to trust. `1` trusts only that one hop's value instead
+// of the whole chain, so a client can't spoof their own IP via the header.
+app.set("trust proxy", 1);
+
 const allowedOrigins = (process.env.CORS_ALLOWED_ORIGINS || "")
     .split(",")
     .map((origin) => origin.trim())
